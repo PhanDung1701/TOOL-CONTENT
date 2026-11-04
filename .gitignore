@@ -1,0 +1,71 @@
+# Environment and Secrets (Never commit API keys)
+.env
+.env.local
+.env.*.local
+
+# Media files (Do NOT commit video, audio, or downloaded stock images)
+*.mp4
+*.mkv
+*.avi
+*.mov
+*.webm
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.gif
+!frontend/public/*.svg
+!frontend/public/favicon.svg
+!frontend/src/assets/*.svg
+!frontend/src/assets/*.png
+
+# Audio files
+*.wav
+*.mp3
+*.aac
+*.m4a
+*.flac
+
+# Local databases and runtime project directories
+*.db
+*.sqlite
+*.sqlite3
+autoscript.db
+projects/
+
+# Python cache & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Node & Frontend build
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+node_modules/
+dist/
+
+# Logs and OS files
+*.log
+.DS_Store
+Thumbs.db
