@@ -9,12 +9,16 @@ export default defineConfig({
     host: '127.0.0.1',
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:8000',
+        target: 'http://127.0.0.1:8001',
         changeOrigin: true,
+        timeout: 600_000,
+        proxyTimeout: 600_000,
       },
       '/projects_media': {
-        target: 'http://127.0.0.1:8000',
+        target: 'http://127.0.0.1:8001',
         changeOrigin: true,
+        timeout: 600_000,
+        proxyTimeout: 600_000,
       }
     }
   }

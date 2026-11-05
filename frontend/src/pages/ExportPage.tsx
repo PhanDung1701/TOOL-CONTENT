@@ -1,18 +1,16 @@
-import React, { useState, useEffect } from 'react';
-import { Project } from '../types';
+import React, { useState, useEffect, useRef } from 'react';
+import { Job, Project } from '../types';
 import { api } from '../api/client';
+import { sessionStore } from '../lib/session';
 import {
   Download,
   Film,
   FileText,
   Music,
   ShieldCheck,
-  Play,
   CheckCircle2,
   AlertCircle,
   Loader2,
-  ExternalLink,
-  Layers
 } from 'lucide-react';
 
 interface ExportPageProps {
@@ -24,13 +22,19 @@ export const ExportPage: React.FC<ExportPageProps> = ({ currentProject }) => {
   const [isLoading, setIsLoading] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
   const [isRendering, setIsRendering] = useState(false);
+  const [renderJob, setRenderJob] = useState<Job | null>(null);
   const [renderedVideoUrl, setRenderedVideoUrl] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const pollRef = useRef<any>(null);
 
   useEffect(() => {
     if (currentProject) {
       loadExports(currentProject.id);
     }
+    return () => {
+      if (pollRef.current) clearInterval(pollRef.current);
+    };
   }, [currentProject?.id]);
 
   const loadExports = async (projId: string) => {
@@ -41,6 +45,12 @@ export const ExportPage: React.FC<ExportPageProps> = ({ currentProject }) => {
       if (data.exports && data.exports.mp4) {
         setRenderedVideoUrl(data.exports.mp4.url);
       }
+      const job = data.render_job as Job | undefined;
+      if (job && (job.status === 'running' || job.status === 'queued')) {
+        setRenderJob(job);
+        setIsRendering(true);
+        startPolling(job.id);
+      }
     } catch (e) {
       console.error(e);
     } finally {
@@ -48,10 +58,39 @@ export const ExportPage: React.FC<ExportPageProps> = ({ currentProject }) => {
     }
   };
 
+  const startPolling = (jobId: string) => {
+    if (pollRef.current) clearInterval(pollRef.current);
+    sessionStore.setActiveJobId(jobId);
+    pollRef.current = setInterval(async () => {
+      try {
+        const updated = await api.getJob(jobId);
+        setRenderJob(updated);
+        if (updated.status === 'completed') {
+          clearInterval(pollRef.current);
+          pollRef.current = null;
+          sessionStore.setActiveJobId(null);
+          setIsRendering(false);
+          if (currentProject) await loadExports(currentProject.id);
+          setStatusMessage(updated.message || 'Render MP4 hoàn tất!');
+          setErrorMessage(null);
+        } else if (updated.status === 'failed' || updated.status === 'cancelled') {
+          clearInterval(pollRef.current);
+          pollRef.current = null;
+          sessionStore.setActiveJobId(null);
+          setIsRendering(false);
+          setErrorMessage(updated.error_details || updated.message || 'Render thất bại');
+        }
+      } catch (e) {
+        console.error('Render job poll failed', e);
+      }
+    }, 2000);
+  };
+
   const handleGenerateExports = async () => {
     if (!currentProject) return;
     setIsGenerating(true);
     setStatusMessage(null);
+    setErrorMessage(null);
     try {
       await api.generateExports(currentProject.id);
       await loadExports(currentProject.id);
@@ -67,15 +106,16 @@ export const ExportPage: React.FC<ExportPageProps> = ({ currentProject }) => {
     if (!currentProject) return;
     setIsRendering(true);
     setStatusMessage(null);
+    setErrorMessage(null);
     try {
-      const res = await api.renderFinalVideo(currentProject.id);
-      setRenderedVideoUrl(res.video_url);
-      await loadExports(currentProject.id);
-      setStatusMessage('Đã hoàn tất render video 1080p MP4 bằng FFmpeg!');
+      const job = await api.renderFinalVideo(currentProject.id);
+      setRenderJob(job);
+      startPolling(job.id);
     } catch (e: any) {
-      alert(e.message || 'Lỗi render video');
-    } finally {
       setIsRendering(false);
+      const msg = e.message || 'Lỗi render video';
+      setErrorMessage(msg);
+      alert(msg);
     }
   };
 
@@ -93,10 +133,10 @@ export const ExportPage: React.FC<ExportPageProps> = ({ currentProject }) => {
         <div className="space-y-1">
           <h2 className="text-lg font-bold text-slate-100 flex items-center gap-2">
             <Download className="w-5 h-5 text-indigo-400" />
-            <span>Export & Render — Xuất Bản Dự Án Toàn Diện</span>
+            <span>Render — Tự ghép Voice + Stock + Phụ đề</span>
           </h2>
           <p className="text-xs text-slate-400">
-            Xuất kịch bản đa định dạng (TXT, JSON, SRT, CSV), trọn bộ âm thanh chất lượng cao và Render video MP4 1080p chuẩn xác.
+            Render tự sắp xếp ảnh/video khớp từng câu nói (bỏ qua Timeline thủ công), burn phụ đề chữ trắng không nền, xuất MP4 1080p.
           </p>
         </div>
 
@@ -128,8 +168,39 @@ export const ExportPage: React.FC<ExportPageProps> = ({ currentProject }) => {
         </div>
       )}
 
+      {errorMessage && (
+        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-2">
+          <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+          <span>{errorMessage}</span>
+        </div>
+      )}
+
+      {isRendering && (
+        <div className="p-4 rounded-xl bg-indigo-500/10 border border-indigo-500/30 text-indigo-200 text-xs space-y-2">
+          <div className="flex items-center justify-between gap-3">
+            <span className="flex items-center gap-2 font-semibold">
+              <Loader2 className="w-4 h-4 animate-spin flex-shrink-0" />
+              {renderJob?.current_stage || 'Đang render nền...'}
+            </span>
+            <span className="text-indigo-300 font-bold">
+              {Math.round(renderJob?.progress_percent || 0)}%
+            </span>
+          </div>
+          <div className="w-full h-2 rounded-full bg-[#1e293b] overflow-hidden">
+            <div
+              className="h-full bg-gradient-to-r from-indigo-500 to-cyan-400 transition-all duration-500"
+              style={{ width: `${Math.max(2, renderJob?.progress_percent || 2)}%` }}
+            />
+          </div>
+          <p className="text-indigo-100/80">
+            {renderJob?.message ||
+              `Ghép ${currentProject?.scenes_count || '?'} câu + burn phụ đề. Có thể mất nhiều phút — giữ Backend mở, không cần chờ request HTTP.`}
+          </p>
+        </div>
+      )}
+
       {/* Rendered Video Player Preview */}
-      {renderedVideoUrl && (
+      {renderedVideoUrl ? (
         <div className="p-6 rounded-2xl bg-[#111827] border border-[#1e293b] shadow-2xl space-y-4">
           <div className="flex items-center justify-between">
             <h3 className="text-base font-bold text-slate-100 flex items-center gap-2">
@@ -148,9 +219,26 @@ export const ExportPage: React.FC<ExportPageProps> = ({ currentProject }) => {
           </div>
 
           <div className="w-full max-w-4xl mx-auto rounded-xl overflow-hidden bg-black aspect-video border border-[#23304a] shadow-inner">
-            <video src={renderedVideoUrl} controls className="w-full h-full object-contain" />
+            <video
+              key={renderedVideoUrl}
+              src={renderedVideoUrl}
+              controls
+              preload="metadata"
+              className="w-full h-full object-contain"
+            />
           </div>
         </div>
+      ) : (
+        !isRendering && (
+          <div className="p-6 rounded-2xl bg-[#111827] border border-dashed border-[#23304a] text-center space-y-2">
+            <Film className="w-8 h-8 text-slate-600 mx-auto" />
+            <p className="text-sm text-slate-300 font-semibold">Chưa có video MP4 hợp lệ</p>
+            <p className="text-xs text-slate-500 max-w-lg mx-auto">
+              Bấm <span className="text-indigo-300 font-semibold">RENDER VIDEO MP4 1080P</span> để ghép timeline + audio.
+              File hỏng/dở dang từ lần render trước sẽ không còn được hiển thị.
+            </p>
+          </div>
+        )
       )}
 
       {/* Export Resource Grid */}

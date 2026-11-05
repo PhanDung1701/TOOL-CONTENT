@@ -148,7 +148,7 @@ class SettingsSchema(BaseModel):
     llm_api_key: Optional[str] = None
     gemini_api_key: Optional[str] = None
     openai_api_key: Optional[str] = None
-    llm_model: str = "gemini-2.5-flash"
+    llm_model: str = "gemini-3.8-flash"
     llm_base_url: Optional[str] = None
     pixabay_api_key: Optional[str] = None
     tts_engine: str = "kittentts"

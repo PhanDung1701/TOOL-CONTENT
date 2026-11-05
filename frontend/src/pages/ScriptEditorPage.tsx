@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
-import { Project, Scene, RewrittenScript } from '../types';
+import React, { useState, useEffect, useRef } from 'react';
+import { Project, Scene, RewrittenScript, Transcript } from '../types';
 import { api } from '../api/client';
+import { sessionStore } from '../lib/session';
 import {
   Sparkles,
   FileText,
@@ -24,13 +25,18 @@ interface ScriptEditorPageProps {
 export const ScriptEditorPage: React.FC<ScriptEditorPageProps> = ({ currentProject, onNavigateTab }) => {
   const [script, setScript] = useState<RewrittenScript | null>(null);
   const [scenes, setScenes] = useState<Scene[]>([]);
+  const [sourceTranscript, setSourceTranscript] = useState<Transcript | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [progressMsg, setProgressMsg] = useState('');
+  const [progressPct, setProgressPct] = useState(0);
   const [targetLang, setTargetLang] = useState(currentProject?.target_language || 'en');
   const [editingSceneId, setEditingSceneId] = useState<string | null>(null);
   const [editNarration, setEditNarration] = useState('');
   const [editVisual, setEditVisual] = useState('');
   const [editKeywords, setEditKeywords] = useState('');
+  const [hasAiKey, setHasAiKey] = useState(false);
+  const autoStartedRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (currentProject) {
@@ -38,15 +44,34 @@ export const ScriptEditorPage: React.FC<ScriptEditorPageProps> = ({ currentProje
     }
   }, [currentProject?.id]);
 
+  useEffect(() => {
+    api.getSettings()
+      .then((s) => setHasAiKey(Boolean(s.gemini_api_key || s.openai_api_key || s.llm_api_key)))
+      .catch(() => setHasAiKey(false));
+  }, []);
+
+  // Auto-start rewrite when coming from "Viết lại từ phụ đề đã tải"
+  useEffect(() => {
+    if (!currentProject || isLoading || isGenerating || !hasAiKey) return;
+    if (!sourceTranscript?.full_text) return;
+    // Only consume the flag once transcript is ready
+    if (!sessionStore.consumeAutoRewriteFromSub()) return;
+    if (autoStartedRef.current === currentProject.id) return;
+    autoStartedRef.current = currentProject.id;
+    void handleGenerate();
+  }, [currentProject?.id, isLoading, sourceTranscript?.full_text, hasAiKey]);
+
   const loadData = async (projId: string) => {
     setIsLoading(true);
     try {
-      const [s, scList] = await Promise.all([
+      const [s, scList, transcript] = await Promise.all([
         api.getRewrittenScript(projId),
         api.getScenes(projId),
+        api.getTranscript(projId),
       ]);
       setScript(s);
       setScenes(scList);
+      setSourceTranscript(transcript);
     } catch (e) {
       console.error(e);
     } finally {
@@ -56,9 +81,21 @@ export const ScriptEditorPage: React.FC<ScriptEditorPageProps> = ({ currentProje
 
   const handleGenerate = async () => {
     if (!currentProject) return;
+    if (!sourceTranscript?.full_text) {
+      alert('Chưa có phụ đề đã tải. Quay lại bước 1 — Tải Sub từ video YouTube trước.');
+      onNavigateTab('youtube');
+      return;
+    }
     setIsGenerating(true);
+    setProgressMsg('Đang khởi tạo job viết lại...');
+    setProgressPct(2);
     try {
-      await api.generateScript(currentProject.id, targetLang);
+      const job = await api.generateScript(currentProject.id, targetLang, (j) => {
+        setProgressMsg(j.message || j.current_stage || 'Đang viết lại...');
+        setProgressPct(Math.max(2, Math.round(j.progress_percent || 0)));
+      });
+      setProgressMsg(job.message || 'Hoàn tất');
+      setProgressPct(100);
       await loadData(currentProject.id);
     } catch (e: any) {
       alert(e.message || 'Lỗi khi viết lại kịch bản');
@@ -66,6 +103,18 @@ export const ScriptEditorPage: React.FC<ScriptEditorPageProps> = ({ currentProje
       setIsGenerating(false);
     }
   };
+
+  const sourceLabel = (() => {
+    if (!sourceTranscript) return null;
+    const words = sourceTranscript.full_text.trim().split(/\s+/).filter(Boolean).length;
+    const kind =
+      sourceTranscript.source_type === 'caption'
+        ? 'Phụ đề YouTube'
+        : sourceTranscript.source_type === 'machine'
+          ? 'ASR (faster-whisper)'
+          : 'Transcript đã lưu';
+    return `${kind} · ${words.toLocaleString()} từ · nguồn viết lại AI`;
+  })();
 
   const startEdit = (sc: Scene) => {
     setEditingSceneId(sc.id);
@@ -96,11 +145,14 @@ export const ScriptEditorPage: React.FC<ScriptEditorPageProps> = ({ currentProje
         <div className="space-y-1">
           <h2 className="text-lg font-bold text-slate-100 flex items-center gap-2">
             <FileText className="w-5 h-5 text-indigo-400" />
-            <span>AI Script Editor — Kịch Bản Tái Cấu Trúc</span>
+            <span>AI Script Editor — Viết lại từ phụ đề đã tải</span>
           </h2>
           <p className="text-xs text-slate-400">
-            Tối ưu hóa nhịp điệu TTS, phân đoạn trực quan (8–18s/cảnh) và tạo từ khóa tìm kiếm video stock tiếng Anh.
+            Giữ đủ nội dung phụ đề gốc (không tóm tắt) — chỉ đổi cách viết. Gemini viết lời thoại 1 lần lớn (~2 phút), rồi app tự chia cảnh.
           </p>
+          {sourceLabel && (
+            <p className="text-[11px] text-cyan-300/90 font-medium pt-1">{sourceLabel}</p>
+          )}
         </div>
 
         <div className="flex items-center gap-3">
@@ -115,18 +167,41 @@ export const ScriptEditorPage: React.FC<ScriptEditorPageProps> = ({ currentProje
 
           <button
             onClick={handleGenerate}
-            disabled={isGenerating || !currentProject}
+            disabled={isGenerating || !currentProject || !sourceTranscript?.full_text}
             className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white text-xs font-bold flex items-center gap-2 shadow-lg shadow-indigo-600/25 transition disabled:opacity-50"
           >
             {isGenerating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4 text-cyan-300" />}
-            <span>Tạo kịch bản AI</span>
+            <span>{isGenerating ? 'Đang viết lại từ phụ đề...' : 'Viết lại từ phụ đề đã tải'}</span>
           </button>
         </div>
       </div>
 
+      {isGenerating && (
+        <div className="p-3 rounded-xl bg-indigo-500/10 border border-indigo-500/30 text-indigo-200 text-xs space-y-2">
+          <div className="flex items-center justify-between gap-3">
+            <span>{progressMsg || 'Đang gọi Gemini viết lại...'}</span>
+            <span className="font-mono text-indigo-300">{progressPct}%</span>
+          </div>
+          <div className="h-1.5 rounded-full bg-indigo-950 overflow-hidden">
+            <div
+              className="h-full bg-indigo-400 transition-all duration-500"
+              style={{ width: `${Math.min(100, progressPct)}%` }}
+            />
+          </div>
+          <p className="text-indigo-300/80">
+            Job chạy nền (không bị Failed to fetch). Giữ tab mở — thường ~2–4 phút cho ~5.000 từ.
+          </p>
+        </div>
+      )}
+
       {/* Script Status Banner (Explains whether this is raw transcript segmentation or AI rewritten) */}
       {(() => {
-        const isFallback = !script || script.main_subject === 'The and that' || (script.core_argument && (script.core_argument.includes('Fallback Mode') || script.core_argument.includes('In-depth factual exploration and narrative synthesis from source material.')));
+        const arg = script?.core_argument || '';
+        const isFallback = !script
+          || script.main_subject === 'The and that'
+          || arg.includes('Fallback Mode')
+          || arg.includes('Chế độ dự phòng')
+          || arg.includes('In-depth factual exploration and narrative synthesis from source material.');
         if (isFallback) {
           return (
             <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-amber-500/15 via-amber-500/5 to-transparent border border-amber-500/30 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-xl">
@@ -144,16 +219,22 @@ export const ScriptEditorPage: React.FC<ScriptEditorPageProps> = ({ currentProje
                     </span>
                   </div>
                   <p className="text-xs text-slate-300 leading-relaxed max-w-2xl">
-                    Các câu thoại bên dưới hiện đang <strong>giữ nguyên 100% câu chữ từ YouTube</strong> và được chia cảnh tự động. Để AI phân tích và viết lại một kịch bản hoàn toàn mới độc lập (không trùng bản quyền, tối ưu ngữ điệu đọc), hãy nhập <strong>Gemini API Key</strong> (hoặc OpenAI) trong Cài đặt và bấm <strong>"Tạo kịch bản AI"</strong>.
+                    {hasAiKey ? (
+                      <>API Key sẵn sàng. Bấm <strong>"Viết lại từ phụ đề đã tải"</strong> — giữ đủ nội dung (không rút ngắn), chỉ đổi cách viết; chạy nền ~2–4 phút.</>
+                    ) : (
+                      <>Chưa có API Key. Phụ đề YouTube đã tải vẫn giữ nguyên. Nhập <strong>Gemini API Key</strong> trong Settings rồi bấm viết lại từ phụ đề.</>
+                    )}
                   </p>
                 </div>
               </div>
 
               <button
-                onClick={() => onNavigateTab('settings')}
-                className="px-4 py-2 rounded-xl bg-[#162032] hover:bg-[#202d45] border border-amber-500/40 text-amber-300 hover:text-white text-xs font-semibold flex items-center gap-2 transition flex-shrink-0 shadow-md"
+                onClick={hasAiKey ? handleGenerate : () => onNavigateTab('settings')}
+                disabled={hasAiKey && (isGenerating || !currentProject)}
+                className="px-4 py-2 rounded-xl bg-[#162032] hover:bg-[#202d45] border border-amber-500/40 text-amber-300 hover:text-white text-xs font-semibold flex items-center gap-2 transition flex-shrink-0 shadow-md disabled:opacity-50"
               >
-                <span>Nhập API Key AI</span>
+                {hasAiKey && isGenerating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+                <span>{hasAiKey ? 'Viết lại từ phụ đề ngay' : 'Nhập API Key AI'}</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>
@@ -222,10 +303,10 @@ export const ScriptEditorPage: React.FC<ScriptEditorPageProps> = ({ currentProje
 
           {scenes.length > 0 && (
             <button
-              onClick={() => onNavigateTab('stock')}
+              onClick={() => onNavigateTab('voice')}
               className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 transition"
             >
-              <span>Tìm video Stock cho các cảnh</span>
+              <span>Tiếp tục: Tạo giọng đọc AI</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           )}

@@ -113,10 +113,10 @@ export const AIVoicePage: React.FC<AIVoicePageProps> = ({ currentProject, onNavi
           </div>
 
           <button
-            onClick={() => onNavigateTab('timeline')}
+            onClick={() => onNavigateTab('stock')}
             className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 transition"
           >
-            <span>Tiếp tục: Đồng bộ Timeline</span>
+            <span>Tiếp tục: Tìm Stock khớp Voice</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>

@@ -30,6 +30,7 @@ export const AutoStockPage: React.FC<AutoStockPageProps> = ({ currentProject, on
   const [isLoading, setIsLoading] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
   const [isSearchingAll, setIsSearchingAll] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState<string | null>(null);
   const [isDownloading, setIsDownloading] = useState<string | null>(null);
   const [customKeyword, setCustomKeyword] = useState('');
   const [previewingVideoUrl, setPreviewingVideoUrl] = useState<string | null>(null);
@@ -73,17 +74,81 @@ export const AutoStockPage: React.FC<AutoStockPageProps> = ({ currentProject, on
     }
   };
 
-  const handleSearchAllScenes = async () => {
+  const runBulkStockMatch = async (skipMatched: boolean) => {
     if (!currentProject) return;
     setIsSearchingAll(true);
+    setBulkProgress(
+      skipMatched
+        ? 'Đang khởi tạo tìm stock theo lô...'
+        : 'Đang khớp lại stock theo lời thoại + thời lượng giọng đọc...'
+    );
     try {
-      await api.searchAllStock(currentProject.id);
-      await loadScenes(currentProject.id);
+      // skipMatched=true: only unmatched scenes (always offset 0 as matched drop out)
+      // skipMatched=false: rematch ALL scenes using narration + real audio duration
+      let done = false;
+      let safety = 0;
+      let rematchOffset = 0;
+      let consecutiveErrors = 0;
+      const batchLimit = 3;
+      const maxLoops = Math.ceil(Math.max(scenes.length, 1) / batchLimit) + 20;
+
+      while (!done && safety < maxLoops) {
+        safety += 1;
+        try {
+          const result = await api.searchAllStock(currentProject.id, {
+            offset: skipMatched ? 0 : rematchOffset,
+            limit: batchLimit,
+            skipMatched,
+          });
+          consecutiveErrors = 0;
+          rematchOffset = Number(result.next_offset || rematchOffset + batchLimit);
+          done = Boolean(result.done) || Number(result.batch_size || 0) === 0;
+          const matched = Number(result.matched_total || 0);
+          const total = Number(result.total_scenes || scenes.length);
+          const pending = Number(result.pending_total || 0);
+          const failed = Number(result.failed_scenes || 0);
+          const pct = total > 0 ? Math.min(100, Math.round((matched / total) * 100)) : 100;
+          setBulkProgress(
+            `Đã khớp ${matched}/${total} cảnh (${pct}%) — còn ${pending} chờ xử lý` +
+              (failed ? ` — lỗi lô này: ${failed}` : '')
+          );
+          await loadScenes(currentProject.id);
+        } catch (batchErr: any) {
+          consecutiveErrors += 1;
+          setBulkProgress(
+            `Lô tạm lỗi (${consecutiveErrors}/5): ${batchErr?.message || 'network'} — đang thử lại...`
+          );
+          if (consecutiveErrors >= 5) {
+            throw batchErr;
+          }
+          await new Promise((r) => setTimeout(r, 1500));
+        }
+      }
+
+      setBulkProgress(
+        skipMatched
+          ? 'Hoàn tất: đã khớp stock cho dự án.'
+          : 'Hoàn tất: đã khớp lại stock theo nội dung thoại (nên Đồng bộ Timeline lại).'
+      );
     } catch (e: any) {
       alert(e.message || 'Lỗi tự động tìm hàng loạt');
+      setBulkProgress((prev) => prev || null);
     } finally {
       setIsSearchingAll(false);
     }
+  };
+
+  const handleSearchAllScenes = async () => runBulkStockMatch(true);
+  const handleRematchToVoice = async () => {
+    if (!currentProject) return;
+    if (
+      !confirm(
+        'Khớp lại toàn bộ stock theo lời thoại + thời lượng giọng đọc thật?\nViệc này sẽ thay ảnh/video đang chọn nếu tìm được bản sát nội dung hơn.'
+      )
+    ) {
+      return;
+    }
+    await runBulkStockMatch(false);
   };
 
   const handleSelectCandidate = async (scId: string, candId: string) => {
@@ -138,14 +203,31 @@ export const AutoStockPage: React.FC<AutoStockPageProps> = ({ currentProject, on
           </button>
 
           <button
-            onClick={() => onNavigateTab('voice')}
+            onClick={handleRematchToVoice}
+            disabled={isSearchingAll || scenes.length === 0}
+            className="px-4 py-2.5 rounded-xl bg-[#162032] hover:bg-[#202d45] border border-cyan-500/40 text-cyan-200 text-xs font-bold flex items-center gap-2 transition disabled:opacity-50"
+            title="Khớp lại stock theo nội dung lời thoại và độ dài giọng đọc thật — tránh hình một đằng tiếng một nẻo"
+          >
+            {isSearchingAll ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
+            <span>Khớp lại theo lời thoại</span>
+          </button>
+
+          <button
+            onClick={() => onNavigateTab('export')}
             className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 transition shadow-lg shadow-indigo-600/20"
           >
-            <span>Tiếp tục: Tạo giọng đọc AI</span>
+            <span>Tiếp tục: Render + Phụ đề</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
+
+      {bulkProgress && (
+        <div className="p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-cyan-100 text-xs flex items-center gap-2">
+          {isSearchingAll ? <Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0" /> : <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />}
+          <span>{bulkProgress}</span>
+        </div>
+      )}
 
       {/* Main Grid: Scene selector on Left, Candidates on Right */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

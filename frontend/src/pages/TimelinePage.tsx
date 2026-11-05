@@ -25,6 +25,7 @@ export const TimelinePage: React.FC<TimelinePageProps> = ({ currentProject, onNa
   const [aspectRatio, setAspectRatio] = useState(currentProject?.aspect_ratio || '16:9');
   const [isLoading, setIsLoading] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [syncProgress, setSyncProgress] = useState<string | null>(null);
 
   useEffect(() => {
     if (currentProject) {
@@ -47,9 +48,47 @@ export const TimelinePage: React.FC<TimelinePageProps> = ({ currentProject, onNa
   const handleSync = async () => {
     if (!currentProject) return;
     setIsSyncing(true);
+    setSyncProgress('Đang tính mốc thời gian từ audio...');
     try {
+      // 1) Fast timestamp sync so tracks appear immediately
       const updated = await api.syncTimeline(currentProject.id, aspectRatio);
       setTimelineData(updated);
+      setSyncProgress(
+        `Đã gắn ${updated.scenes_count || updated.scenes?.length || 0} cảnh (${Number(updated.total_duration || 0).toFixed(1)}s). Đang chuẩn bị clip video theo lô...`
+      );
+
+      // 2) Prepare FFmpeg clips in batches (374 scenes would hang if done in one request)
+      let done = false;
+      let safety = 0;
+      let consecutiveErrors = 0;
+      const maxLoops = Math.ceil(Math.max(updated.scenes_count || 1, 1) / 4) + 20;
+
+      while (!done && safety < maxLoops) {
+        safety += 1;
+        try {
+          const batch = await api.prepareTimelineClips(currentProject.id, {
+            aspectRatio,
+            offset: 0,
+            limit: 4,
+            skipReady: true,
+          });
+          consecutiveErrors = 0;
+          setTimelineData(batch);
+          done = Boolean(batch.done) || Number(batch.batch_size || 0) === 0;
+          const ready = Number(batch.clips_ready || 0);
+          const total = Number(batch.scenes_count || updated.scenes_count || 0);
+          const pending = Number(batch.pending_clips || 0);
+          const pct = total > 0 ? Math.min(100, Math.round((ready / total) * 100)) : 100;
+          setSyncProgress(`Clip sẵn sàng ${ready}/${total} (${pct}%) — còn ${pending} cảnh`);
+        } catch (batchErr: any) {
+          consecutiveErrors += 1;
+          setSyncProgress(`Lô clip tạm lỗi (${consecutiveErrors}/5): ${batchErr?.message || 'network'} — thử lại...`);
+          if (consecutiveErrors >= 5) throw batchErr;
+          await new Promise((r) => setTimeout(r, 1500));
+        }
+      }
+
+      setSyncProgress('Hoàn tất đồng bộ timeline.');
     } catch (e: any) {
       alert(e.message || 'Lỗi đồng bộ timeline');
     } finally {
@@ -100,7 +139,7 @@ export const TimelinePage: React.FC<TimelinePageProps> = ({ currentProject, onNa
             className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-50"
           >
             {isSyncing ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
-            <span>Đồng bộ Timeline</span>
+            <span>{isSyncing ? 'Đang đồng bộ...' : 'Đồng bộ Timeline'}</span>
           </button>
 
           <button
@@ -112,6 +151,13 @@ export const TimelinePage: React.FC<TimelinePageProps> = ({ currentProject, onNa
           </button>
         </div>
       </div>
+
+      {syncProgress && (
+        <div className="p-3 rounded-xl bg-indigo-500/10 border border-indigo-500/30 text-indigo-100 text-xs flex items-center gap-2">
+          {isSyncing ? <Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0" /> : <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />}
+          <span>{syncProgress}</span>
+        </div>
+      )}
 
       {/* Timeline Overview Bar */}
       <div className="p-6 rounded-2xl bg-[#111827] border border-[#1e293b] space-y-4 shadow-xl">

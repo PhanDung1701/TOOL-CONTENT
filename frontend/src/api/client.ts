@@ -73,18 +73,51 @@ export const api = {
     return res.json();
   },
 
-  // Scripts
-  async generateScript(projectId: string, targetLanguage: string = 'en') {
-    const res = await fetch(`${API_BASE}/scripts/generate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ project_id: projectId, target_language: targetLanguage }),
-    });
+  // Scripts — starts background job then polls (avoids Failed to fetch on long Gemini calls)
+  async generateScript(
+    projectId: string,
+    targetLanguage: string = 'en',
+    onProgress?: (job: Job) => void,
+  ): Promise<Job> {
+    let res: Response;
+    try {
+      res = await fetch(`${API_BASE}/scripts/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project_id: projectId, target_language: targetLanguage }),
+      });
+    } catch {
+      throw new Error(
+        'Không kết nối được backend (Failed to fetch). Giữ cửa sổ Backend mở / chạy lại start.ps1 rồi thử lại.',
+      );
+    }
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      throw new Error(err.detail || 'Viết lại kịch bản thất bại');
+      const detail =
+        typeof err.detail === 'string'
+          ? err.detail
+          : Array.isArray(err.detail)
+            ? err.detail.map((d: any) => d.msg || JSON.stringify(d)).join('; ')
+            : 'Viết lại kịch bản thất bại';
+      throw new Error(detail);
     }
-    return res.json();
+    let job: Job = await res.json();
+    onProgress?.(job);
+
+    const started = Date.now();
+    const maxMs = 15 * 60 * 1000;
+    while (job.status === 'queued' || job.status === 'running') {
+      if (Date.now() - started > maxMs) {
+        throw new Error('Viết lại quá lâu (>15 phút). Kiểm tra log backend / API key Gemini rồi thử lại.');
+      }
+      await new Promise((r) => setTimeout(r, 1500));
+      job = await this.getJob(job.id);
+      onProgress?.(job);
+    }
+    if (job.status === 'failed' || job.status === 'cancelled') {
+      throw new Error(job.error_details || job.message || 'Viết lại kịch bản thất bại');
+    }
+    return job;
   },
 
   async getRewrittenScript(projectId: string): Promise<RewrittenScript | null> {
@@ -120,11 +153,25 @@ export const api = {
     return res.json();
   },
 
-  async searchAllStock(projectId: string): Promise<any> {
-    const res = await fetch(`${API_BASE}/stock/search-all/${projectId}`, {
+  async searchAllStock(
+    projectId: string,
+    opts: { offset?: number; limit?: number; skipMatched?: boolean } = {}
+  ): Promise<any> {
+    const offset = opts.offset ?? 0;
+    const limit = opts.limit ?? 8;
+    const skipMatched = opts.skipMatched ?? true;
+    const qs = new URLSearchParams({
+      offset: String(offset),
+      limit: String(limit),
+      skip_matched: String(skipMatched),
+    });
+    const res = await fetch(`${API_BASE}/stock/search-all/${projectId}?${qs}`, {
       method: 'POST',
     });
-    if (!res.ok) throw new Error('Tìm kiếm hàng loạt thất bại');
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Tìm kiếm hàng loạt thất bại');
+    }
     return res.json();
   },
 
@@ -182,9 +229,32 @@ export const api = {
     const res = await fetch(`${API_BASE}/timeline/${projectId}/sync`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ aspect_ratio: aspectRatio }),
+      body: JSON.stringify({ aspect_ratio: aspectRatio, prepare_clips: false }),
     });
-    if (!res.ok) throw new Error('Đồng bộ timeline thất bại');
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Đồng bộ timeline thất bại');
+    }
+    return res.json();
+  },
+
+  async prepareTimelineClips(
+    projectId: string,
+    opts: { aspectRatio?: string; offset?: number; limit?: number; skipReady?: boolean } = {}
+  ) {
+    const qs = new URLSearchParams({
+      offset: String(opts.offset ?? 0),
+      limit: String(opts.limit ?? 4),
+      skip_ready: String(opts.skipReady ?? true),
+    });
+    if (opts.aspectRatio) qs.set('aspect_ratio', opts.aspectRatio);
+    const res = await fetch(`${API_BASE}/timeline/${projectId}/prepare-clips?${qs}`, {
+      method: 'POST',
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Chuẩn bị clip timeline thất bại');
+    }
     return res.json();
   },
 
@@ -201,11 +271,24 @@ export const api = {
     return res.json();
   },
 
-  async renderFinalVideo(projectId: string) {
-    const res = await fetch(`${API_BASE}/export/${projectId}/render`, { method: 'POST' });
+  async renderFinalVideo(projectId: string): Promise<Job> {
+    // Starts a background job and returns immediately (avoids Failed to fetch on long renders)
+    let res: Response;
+    try {
+      res = await fetch(`${API_BASE}/export/${projectId}/render`, { method: 'POST' });
+    } catch {
+      throw new Error(
+        'Không kết nối được backend (Failed to fetch). Hãy giữ cửa sổ Backend mở / khởi động lại start.bat rồi bấm Render lại.'
+      );
+    }
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      throw new Error(err.detail || 'Render video thất bại');
+      const detail = typeof err.detail === 'string'
+        ? err.detail
+        : Array.isArray(err.detail)
+          ? err.detail.map((d: any) => d.msg || JSON.stringify(d)).join('; ')
+          : 'Render video thất bại';
+      throw new Error(detail);
     }
     return res.json();
   },

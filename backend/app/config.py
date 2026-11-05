@@ -32,7 +32,11 @@ DEFAULT_KITTEN_PYTHON = r"D:\TTS\KittenTTS\.venv\Scripts\python.exe"
 DEFAULT_KITTEN_DIR = r"D:\TTS\KittenTTS"
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=str(BASE_DIR / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
 
     APP_NAME: str = "AutoScript Studio"
     DEBUG: bool = True
@@ -56,7 +60,7 @@ class Settings(BaseSettings):
     LLM_API_KEY: Optional[str] = Field(default=None, validation_alias="LLM_API_KEY")
     GEMINI_API_KEY: Optional[str] = Field(default=None, validation_alias="GEMINI_API_KEY")
     OPENAI_API_KEY: Optional[str] = Field(default=None, validation_alias="OPENAI_API_KEY")
-    LLM_MODEL: str = Field(default="gemini-2.5-flash", validation_alias="LLM_MODEL")
+    LLM_MODEL: str = Field(default="gemini-3.8-flash", validation_alias="LLM_MODEL")
     LLM_BASE_URL: Optional[str] = Field(default=None, validation_alias="LLM_BASE_URL")
 
     # Stock Footage

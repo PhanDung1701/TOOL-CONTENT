@@ -25,7 +25,7 @@ export const SettingsPage: React.FC = () => {
   const [llmProvider, setLlmProvider] = useState('gemini');
   const [geminiKey, setGeminiKey] = useState('');
   const [openaiKey, setOpenaiKey] = useState('');
-  const [llmModel, setLlmModel] = useState('gemini-2.5-flash');
+  const [llmModel, setLlmModel] = useState('gemini-3.8-flash');
   const [pixabayKey, setPixabayKey] = useState('');
   const [ttsEngine, setTtsEngine] = useState('kittentts');
   const [ttsVoice, setTtsVoice] = useState('Bruno');
@@ -44,7 +44,7 @@ export const SettingsPage: React.FC = () => {
       setLlmProvider(data.llm_provider || 'gemini');
       setGeminiKey(data.gemini_api_key || '');
       setOpenaiKey(data.openai_api_key || '');
-      setLlmModel(data.llm_model || 'gemini-2.5-flash');
+      setLlmModel(data.llm_model || 'gemini-3.8-flash');
       setPixabayKey(data.pixabay_api_key || '');
       setTtsEngine(data.tts_engine || 'edge_tts');
       setTtsVoice(data.tts_voice || 'vi-VN-NamMinhNeural');
@@ -149,7 +149,7 @@ export const SettingsPage: React.FC = () => {
               type="text"
               value={llmModel}
               onChange={(e) => setLlmModel(e.target.value)}
-              placeholder="gemini-2.5-flash hoặc gpt-4o-mini"
+              placeholder="gemini-3.8-flash hoặc gpt-4o-mini"
               className="w-full px-3.5 py-2.5 rounded-xl bg-[#090d16] border border-[#23304a] text-xs text-slate-200 focus:outline-none focus:border-indigo-500 font-mono"
             />
           </div>

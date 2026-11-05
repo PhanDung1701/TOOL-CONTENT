@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Project, Transcript, VideoMetadata } from '../types';
 import { api } from '../api/client';
+import { sessionStore } from '../lib/session';
 import {
   PlaySquare,
   Search,
@@ -494,11 +495,15 @@ export const YouTubeImportPage: React.FC<YouTubeImportPageProps> = ({
 
               {/* Next Step Action */}
               <button
-                onClick={() => onNavigateTab('script')}
-                className="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-lg shadow-indigo-600/25 transition ml-2"
+                onClick={() => {
+                  sessionStore.setAutoRewriteFromSub(true);
+                  onNavigateTab('script');
+                }}
+                disabled={!transcript?.full_text}
+                className="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-lg shadow-indigo-600/25 transition ml-2 disabled:opacity-50"
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                <span>Viết lại kịch bản (AI Rewriter)</span>
+                <span>Viết lại từ phụ đề đã tải</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>

@@ -1,12 +1,16 @@
 import os
+import json
 import logging
 from contextlib import asynccontextmanager
+from datetime import datetime
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy.future import select
 
 from backend.app.config import settings
-from backend.app.database import init_db
+from backend.app.database import init_db, AsyncSessionLocal
+from backend.app.models import Job
 from backend.app.routers import (
     projects, youtube, scripts, stock, tts, timeline, export, workflow, settings as settings_router
 )
@@ -18,11 +22,40 @@ logging.basicConfig(
 )
 logger = logging.getLogger("autoscript")
 
+
+async def mark_interrupted_jobs():
+    """Jobs that were running when the process died cannot continue — mark them clearly."""
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            select(Job).where(Job.status.in_(["running", "queued"]))
+        )
+        stuck = result.scalars().all()
+        if not stuck:
+            return
+        for job in stuck:
+            job.status = "failed"
+            job.message = "Tiến trình bị gián đoạn do tắt ứng dụng / restart backend"
+            job.error_details = (
+                "Server restarted while this job was still active. "
+                "Project data already saved remains available — re-run the unfinished stages."
+            )
+            logs = json.loads(job.logs or "[]")
+            logs.append(
+                f"[{datetime.utcnow().strftime('%H:%M:%S')}] "
+                "Job interrupted: backend process stopped before completion"
+            )
+            job.logs = json.dumps(logs, ensure_ascii=False)
+            job.updated_at = datetime.utcnow()
+        await session.commit()
+        logger.info("Marked %s interrupted job(s) as failed.", len(stuck))
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Initializing AutoScript Studio backend...")
     await init_db()
-    logger.info("Database initialized successfully.")
+    await mark_interrupted_jobs()
+    logger.info("Database initialized successfully at %s", settings.DATABASE_URL)
     yield
     logger.info("AutoScript Studio shutting down...")
 

@@ -5,7 +5,6 @@ import {
   FileEdit,
   Video,
   Mic,
-  Clock,
   Download,
   Settings,
   Sparkles,
@@ -31,12 +30,11 @@ interface SidebarProps {
 export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab, onOpenOneClick }) => {
   const navItems = [
     { id: 'dashboard', label: 'Bàn làm việc', icon: LayoutDashboard },
-    { id: 'youtube', label: 'YouTube Import', icon: PlaySquare },
-    { id: 'script', label: 'AI Script Editor', icon: FileEdit },
-    { id: 'stock', label: 'Auto Stock', icon: Video },
-    { id: 'voice', label: 'AI Voice', icon: Mic },
-    { id: 'timeline', label: 'Timeline', icon: Clock },
-    { id: 'export', label: 'Export', icon: Download },
+    { id: 'youtube', label: '1. Tải Sub', icon: PlaySquare },
+    { id: 'script', label: '2. AI Viết lại', icon: FileEdit },
+    { id: 'voice', label: '3. AI Voice', icon: Mic },
+    { id: 'stock', label: '4. Stock khớp Voice', icon: Video },
+    { id: 'export', label: '5. Render + Sub', icon: Download },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
 

@@ -16,7 +16,6 @@ from backend.app.services.youtube_service import youtube_service
 from backend.app.services.ai_rewriter import ai_rewriter
 from backend.app.services.stock_service import stock_service
 from backend.app.services.tts_service import tts_service
-from backend.app.services.timeline_service import timeline_service
 from backend.app.services.render_service import render_service
 
 logger = logging.getLogger("autoscript.workflow")
@@ -149,25 +148,62 @@ class WorkflowManager:
                 proj.status = "rewritten"
             await session.commit()
 
-        # STAGE 8, 9, 10 & 11: Stock Footage Search, Ranking, Selection and Download
-        await job_runner.update_progress(job_id, "Tìm kiếm kho video Stock", 52.0, "Tìm kiếm và xếp hạng video stock phù hợp ngữ cảnh...", "Giai đoạn 8-11/15: Auto Stock Discovery")
-        
+        # STAGE 8: TTS first — voice duration drives stock matching & render sync
+        await job_runner.update_progress(
+            job_id, "Tạo giọng đọc AI", 50.0,
+            "Sinh audio thuyết minh từng câu bằng AI TTS...",
+            "Giai đoạn: Voice (sau AI rewrite)",
+        )
+        audio_dir = proj_dir / "audio"
+        audio_dir.mkdir(parents=True, exist_ok=True)
+
+        async with AsyncSessionLocal() as session:
+            scenes = (await session.execute(
+                select(Scene).where(Scene.project_id == project_id).order_by(Scene.scene_order)
+            )).scalars().all()
+
+        for scene in scenes:
+            wav_path, duration = await tts_service.generate_scene_audio(
+                scene_id=scene.id,
+                text=scene.rewritten_narration,
+                output_dir=audio_dir,
+                language=target_language,
+                voice=tts_voice,
+            )
+            async with AsyncSessionLocal() as session:
+                sc = (await session.execute(
+                    select(Scene).where(Scene.id == scene.id, Scene.project_id == project_id)
+                )).scalars().first()
+                if sc and wav_path:
+                    sc.audio_file = wav_path
+                    sc.audio_duration = duration
+                    sc.estimated_duration = duration
+                    sc.processing_status = "tts_done"
+                await session.commit()
+
+        # STAGE 9: Stock search matched to real voice duration
+        await job_runner.update_progress(
+            job_id, "Tìm ảnh/video khớp voice", 68.0,
+            "Tìm stock theo nội dung câu nói và độ dài audio thực tế...",
+            "Giai đoạn: Stock khớp Voice",
+        )
+
         async with AsyncSessionLocal() as session:
             scenes = (await session.execute(
                 select(Scene).where(Scene.project_id == project_id).order_by(Scene.scene_order)
             )).scalars().all()
 
         stock_videos_dir = proj_dir / "stock_videos"
-        total_scenes = len(scenes)
 
-        for idx, scene in enumerate(scenes):
+        for scene in scenes:
             keywords = json.loads(scene.primary_search_keywords or "[]")
+            needed = float(scene.audio_duration or scene.estimated_duration or 8.0)
             candidates = await stock_service.search_candidates_for_scene(
                 project_id=project_id,
                 scene_id=scene.id,
                 keywords=keywords,
                 target_aspect_ratio=aspect_ratio,
-                needed_duration=scene.estimated_duration
+                needed_duration=needed,
             )
 
             selected_cand = candidates[0] if candidates else None
@@ -177,7 +213,7 @@ class WorkflowManager:
                     project_id=project_id,
                     scene_id=scene.id,
                     candidate=selected_cand,
-                    stock_videos_dir=stock_videos_dir
+                    stock_videos_dir=stock_videos_dir,
                 )
 
             async with AsyncSessionLocal() as session:
@@ -185,14 +221,14 @@ class WorkflowManager:
                     select(Scene).where(Scene.id == scene.id, Scene.project_id == project_id)
                 )).scalars().first()
                 if sc:
-                    sc.stock_candidates = json.dumps([c.model_dump() for c in candidates], ensure_ascii=False)
+                    sc.stock_candidates = json.dumps(
+                        [c.model_dump() for c in candidates], ensure_ascii=False
+                    )
                     if selected_cand:
                         cand_dict = selected_cand.model_dump()
                         cand_dict["local_path"] = local_stock_path
                         sc.selected_stock_asset = json.dumps(cand_dict, ensure_ascii=False)
                         sc.processing_status = "stock_found"
-                        
-                        # Store in StockAssetRecord table
                         rec = StockAssetRecord(
                             project_id=project_id,
                             scene_id=scene.id,
@@ -209,67 +245,40 @@ class WorkflowManager:
                             aspect_ratio=selected_cand.aspect_ratio,
                             match_score=selected_cand.match_score,
                             license_type=selected_cand.license_type,
-                            license_url=selected_cand.license_url
+                            license_url=selected_cand.license_url,
                         )
                         session.add(rec)
                 await session.commit()
 
-        # STAGE 12: TTS Audio Generation (KittenTTS / EdgeTTS fallback for Vietnamese)
-        await job_runner.update_progress(job_id, "Tạo giọng đọc AI", 68.0, "Sinh audio thuyết minh từng phân cảnh bằng AI TTS...", "Giai đoạn 12/15: AI Voice Generation")
-        audio_dir = proj_dir / "audio"
-        audio_dir.mkdir(parents=True, exist_ok=True)
-
+        # STAGE 10: Export scripts/audio (no separate Timeline step)
+        await job_runner.update_progress(
+            job_id, "Xuất tài nguyên", 82.0,
+            "Xuất kịch bản, phụ đề và master audio...",
+            "Giai đoạn: Export",
+        )
         async with AsyncSessionLocal() as session:
-            scenes = (await session.execute(
-                select(Scene).where(Scene.project_id == project_id).order_by(Scene.scene_order)
-            )).scalars().all()
+            await render_service.export_all_components(session, project_id)
 
-        for scene in scenes:
-            wav_path, duration = await tts_service.generate_scene_audio(
-                scene_id=scene.id,
-                text=scene.rewritten_narration,
-                output_dir=audio_dir,
-                language=target_language,
-                voice=tts_voice
-            )
-            async with AsyncSessionLocal() as session:
-                sc = (await session.execute(
-                    select(Scene).where(Scene.id == scene.id, Scene.project_id == project_id)
-                )).scalars().first()
-                if sc and wav_path:
-                    sc.audio_file = wav_path
-                    sc.audio_duration = duration
-                    sc.processing_status = "tts_done"
-                await session.commit()
-
-        # STAGE 13: Timeline Synchronization
-        await job_runner.update_progress(job_id, "Đồng bộ Timeline", 82.0, "Khớp thời lượng audio và canh chỉnh video stock...", "Giai đoạn 13/15: Timeline Synchronization")
-        async with AsyncSessionLocal() as session:
-            timeline_res = await timeline_service.synchronize_timeline(
-                session=session,
-                project_id=project_id,
-                aspect_ratio=aspect_ratio,
-                fps=30
-            )
-
-        # STAGE 14: Project Export (TXT, JSON, SRT, CSV, Narration WAV/MP3)
-        await job_runner.update_progress(job_id, "Xuất tài nguyên dự án", 88.0, "Tạo các định dạng xuất bản kịch bản, phụ đề và audio master...", "Giai đoạn 14/15: Export All Formats")
-        async with AsyncSessionLocal() as session:
-            exports = await render_service.export_all_components(session, project_id)
-
-        # STAGE 15: Render Final Video MP4
+        # STAGE 11: Render auto-arranges clips to voice + burns white sentence subs
         if should_render:
-            await job_runner.update_progress(job_id, "Render video hoàn chỉnh", 93.0, "Ghép video phân cảnh và audio thành video MP4 1080p...", "Giai đoạn 15/15: FFmpeg Final Render")
+            await job_runner.update_progress(
+                job_id, "Render video hoàn chỉnh", 90.0,
+                "Tự sắp xếp stock khớp voice, burn phụ đề chữ trắng, xuất MP4...",
+                "Giai đoạn: Auto Render (bỏ qua Timeline thủ công)",
+            )
             async with AsyncSessionLocal() as session:
                 final_video = await render_service.render_project_video(session, project_id)
                 proj = (await session.execute(select(Project).where(Project.id == project_id))).scalars().first()
                 if proj:
-                    proj.status = "completed"
+                    proj.status = "completed" if final_video else "render_failed"
                 await session.commit()
+            if not final_video:
+                await job_runner.mark_failed(job_id, "Render thất bại — kiểm tra stock/audio và log FFmpeg.")
+                return
 
         await job_runner.mark_completed(
             job_id,
-            "Quy trình tự động AutoScript Studio đã hoàn tất thành công 15/15 giai đoạn!"
+            "Hoàn tất: Sub → AI → Voice → Stock khớp voice → Render (+ phụ đề chữ trắng)!",
         )
 
 workflow_manager = WorkflowManager()

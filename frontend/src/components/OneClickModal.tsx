@@ -1,15 +1,14 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { api } from '../api/client';
+import { sessionStore } from '../lib/session';
 import { Job, Project } from '../types';
 import {
   Sparkles,
   X,
-  Play,
   CheckCircle2,
   AlertCircle,
   Loader2,
   Terminal,
-  ExternalLink,
   Ban
 } from 'lucide-react';
 
@@ -27,10 +26,52 @@ export const OneClickModal: React.FC<OneClickModalProps> = ({ isOpen, onClose, o
 
   const [activeJob, setActiveJob] = useState<Job | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isRestoring, setIsRestoring] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const pollIntervalRef = useRef<any>(null);
   const logsEndRef = useRef<HTMLDivElement>(null);
+  const completedNotifiedRef = useRef<string | null>(null);
+
+  // Restore in-progress job after refresh / reopen
+  useEffect(() => {
+    if (!isOpen) return;
+    const savedJobId = sessionStore.getActiveJobId();
+    if (!savedJobId || activeJob) return;
+
+    let cancelled = false;
+    const restore = async () => {
+      setIsRestoring(true);
+      try {
+        const job = await api.getJob(savedJobId);
+        if (cancelled) return;
+        if (job.status === 'running' || job.status === 'queued') {
+          setActiveJob(job);
+        } else if (job.status === 'completed') {
+          sessionStore.setActiveJobId(null);
+          if (completedNotifiedRef.current !== job.id) {
+            completedNotifiedRef.current = job.id;
+            const proj = await api.getProject(job.project_id);
+            onJobCompleted(proj);
+          }
+        } else {
+          // failed / cancelled / interrupted — still show last state
+          setActiveJob(job);
+          if (job.status !== 'failed' && job.status !== 'cancelled') {
+            sessionStore.setActiveJobId(null);
+          }
+        }
+      } catch {
+        sessionStore.setActiveJobId(null);
+      } finally {
+        if (!cancelled) setIsRestoring(false);
+      }
+    };
+    restore();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
 
   useEffect(() => {
     if (activeJob && (activeJob.status === 'running' || activeJob.status === 'queued')) {
@@ -40,10 +81,15 @@ export const OneClickModal: React.FC<OneClickModalProps> = ({ isOpen, onClose, o
           setActiveJob(updated);
           if (updated.status === 'completed') {
             clearInterval(pollIntervalRef.current);
-            const proj = await api.getProject(updated.project_id);
-            onJobCompleted(proj);
+            sessionStore.setActiveJobId(null);
+            if (completedNotifiedRef.current !== updated.id) {
+              completedNotifiedRef.current = updated.id;
+              const proj = await api.getProject(updated.project_id);
+              onJobCompleted(proj);
+            }
           } else if (updated.status === 'failed' || updated.status === 'cancelled') {
             clearInterval(pollIntervalRef.current);
+            sessionStore.setActiveJobId(null);
           }
         } catch (e) {
           console.error('Job polling failed', e);
@@ -53,7 +99,7 @@ export const OneClickModal: React.FC<OneClickModalProps> = ({ isOpen, onClose, o
     return () => {
       if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
     };
-  }, [activeJob]);
+  }, [activeJob?.id, activeJob?.status]);
 
   useEffect(() => {
     logsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -75,6 +121,8 @@ export const OneClickModal: React.FC<OneClickModalProps> = ({ isOpen, onClose, o
         aspect_ratio: aspectRatio,
         render_video: renderVideo,
       });
+      sessionStore.setActiveJobId(job.id);
+      completedNotifiedRef.current = null;
       setActiveJob(job);
     } catch (e: any) {
       setErrorMsg(e.message || 'Không thể bắt đầu quy trình tự động.');
@@ -86,27 +134,20 @@ export const OneClickModal: React.FC<OneClickModalProps> = ({ isOpen, onClose, o
   const handleCancel = async () => {
     if (activeJob) {
       await api.cancelJob(activeJob.id);
+      sessionStore.setActiveJobId(null);
       setActiveJob((prev) => (prev ? { ...prev, status: 'cancelled' } : null));
     }
   };
 
-  const STAGES = [
-    'Xác thực URL',
-    'Tải thông tin video',
-    'Trích xuất phụ đề',
-    'Chuyển giọng nói sang chữ',
-    'AI Phân tích & Viết lại',
-    'Tìm kiếm kho video Stock',
-    'Tạo giọng đọc AI',
-    'Đồng bộ Timeline',
-    'Xuất tài nguyên dự án',
-    'Render video hoàn chỉnh',
-  ];
+  const handleReset = () => {
+    sessionStore.setActiveJobId(null);
+    setActiveJob(null);
+    setErrorMsg(null);
+  };
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
       <div className="bg-[#111827] border border-[#23304a] rounded-2xl w-full max-w-2xl overflow-hidden shadow-2xl flex flex-col max-h-[90vh]">
-        {/* Modal Header */}
         <div className="px-6 py-4 border-b border-[#1f293d] flex items-center justify-between bg-[#0f172a]">
           <div className="flex items-center gap-2.5">
             <div className="p-1.5 rounded-lg bg-indigo-500/20 text-indigo-400">
@@ -114,7 +155,7 @@ export const OneClickModal: React.FC<OneClickModalProps> = ({ isOpen, onClose, o
             </div>
             <div>
               <h3 className="text-base font-bold text-white">Quy Trình Tự Động 1-Click (Autonomous Mode)</h3>
-              <p className="text-xs text-slate-400">15 giai đoạn tự động từ link YouTube đến video hoàn chỉnh</p>
+              <p className="text-xs text-slate-400">Sub → AI → Voice → Stock khớp voice → Render + phụ đề chữ trắng</p>
             </div>
           </div>
           <button
@@ -125,9 +166,13 @@ export const OneClickModal: React.FC<OneClickModalProps> = ({ isOpen, onClose, o
           </button>
         </div>
 
-        {/* Modal Body */}
         <div className="p-6 overflow-y-auto space-y-5 flex-1">
-          {!activeJob ? (
+          {isRestoring && !activeJob ? (
+            <div className="flex items-center justify-center gap-2 py-10 text-slate-400 text-sm">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>Đang khôi phục tiến trình trước đó...</span>
+            </div>
+          ) : !activeJob ? (
             <>
               <div>
                 <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
@@ -195,23 +240,23 @@ export const OneClickModal: React.FC<OneClickModalProps> = ({ isOpen, onClose, o
             </>
           ) : (
             <div className="space-y-4">
-              {/* Progress Indicator */}
               <div className="p-4 rounded-xl bg-[#0d131f] border border-[#1e293b] space-y-3">
                 <div className="flex items-center justify-between text-sm">
                   <span className="font-semibold text-slate-200 flex items-center gap-2">
                     {activeJob.status === 'running' && <Loader2 className="w-4 h-4 animate-spin text-indigo-400" />}
                     {activeJob.status === 'completed' && <CheckCircle2 className="w-4 h-4 text-emerald-400" />}
-                    {activeJob.status === 'failed' && <AlertCircle className="w-4 h-4 text-rose-400" />}
+                    {(activeJob.status === 'failed' || activeJob.status === 'cancelled') && (
+                      <AlertCircle className="w-4 h-4 text-rose-400" />
+                    )}
                     {activeJob.current_stage || 'Đang thực hiện...'}
                   </span>
                   <span className="text-indigo-400 font-bold">{Math.round(activeJob.progress_percent)}%</span>
                 </div>
 
-                {/* Progress bar */}
                 <div className="w-full h-2 rounded-full bg-[#1e293b] overflow-hidden">
                   <div
                     className={`h-full transition-all duration-300 ${
-                      activeJob.status === 'failed'
+                      activeJob.status === 'failed' || activeJob.status === 'cancelled'
                         ? 'bg-rose-500'
                         : activeJob.status === 'completed'
                         ? 'bg-emerald-500'
@@ -224,7 +269,6 @@ export const OneClickModal: React.FC<OneClickModalProps> = ({ isOpen, onClose, o
                 <p className="text-xs text-slate-400">{activeJob.message}</p>
               </div>
 
-              {/* Logs terminal */}
               <div className="rounded-xl bg-[#070a10] border border-[#1e293b] p-3 font-mono text-[11px] h-48 overflow-y-auto space-y-1 text-slate-300">
                 <div className="text-slate-500 flex items-center gap-1.5 border-b border-[#172033] pb-1.5 mb-2 font-sans font-semibold">
                   <Terminal className="w-3.5 h-3.5 text-indigo-400" />
@@ -241,7 +285,6 @@ export const OneClickModal: React.FC<OneClickModalProps> = ({ isOpen, onClose, o
           )}
         </div>
 
-        {/* Modal Footer */}
         <div className="px-6 py-4 border-t border-[#1f293d] bg-[#0f172a] flex items-center justify-between">
           {!activeJob ? (
             <>
@@ -253,7 +296,7 @@ export const OneClickModal: React.FC<OneClickModalProps> = ({ isOpen, onClose, o
               </button>
               <button
                 onClick={handleStart}
-                disabled={isSubmitting}
+                disabled={isSubmitting || isRestoring}
                 className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white text-xs font-bold shadow-lg shadow-indigo-600/30 flex items-center gap-2 disabled:opacity-50"
               >
                 {isSubmitting ? (
@@ -266,7 +309,7 @@ export const OneClickModal: React.FC<OneClickModalProps> = ({ isOpen, onClose, o
             </>
           ) : (
             <div className="w-full flex items-center justify-between">
-              {activeJob.status === 'running' ? (
+              {activeJob.status === 'running' || activeJob.status === 'queued' ? (
                 <button
                   onClick={handleCancel}
                   className="px-4 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 text-xs font-semibold flex items-center gap-1.5"
@@ -288,9 +331,9 @@ export const OneClickModal: React.FC<OneClickModalProps> = ({ isOpen, onClose, o
                 </button>
               )}
 
-              {activeJob.status === 'failed' && (
+              {(activeJob.status === 'failed' || activeJob.status === 'cancelled') && (
                 <button
-                  onClick={() => setActiveJob(null)}
+                  onClick={handleReset}
                   className="px-4 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-white text-xs font-semibold"
                 >
                   Thử lại
@@ -303,4 +346,3 @@ export const OneClickModal: React.FC<OneClickModalProps> = ({ isOpen, onClose, o
     </div>
   );
 };
-

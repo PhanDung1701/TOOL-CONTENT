@@ -9,5 +9,5 @@ echo  AutoScript Studio - React + Vite Frontend (Port 5173)
 echo ========================================================
 echo Starting Vite dev server...
 call npm run dev -- --host 127.0.0.1 --port 5173
-pause
+if not defined AUTOSCRIPT_NO_PAUSE pause
 
